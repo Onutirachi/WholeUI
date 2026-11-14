@@ -51,6 +51,9 @@ continue from it alone.
 - **No options by default.** The WinUI look, GPU acceleration and animations are not
   optional; a new setting needs a justification in the spec (constitution IV).
 - Never edit the generated `.wh.cpp` by hand; change the sources and rebuild.
+- **Target the stable Windhawk** pinned in `tools/toolchain.json` (now 1.7.3). Use only
+  Windhawk APIs present in that release; anything marked "since" a later version (for
+  example `RemoveAllWindowSubclasses`, v2.0) is off limits.
 - **Never hook a function that can wait or run a message loop** (modal dialogs, message
   boxes, `GetMessage`, waits). A call still running at unload returns into freed code and
   crashes the process (constitution I).

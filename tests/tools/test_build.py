@@ -360,6 +360,76 @@ class BuiltInRulesIncludeTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), build.encode(self.text))
 
 
+class InstallFilesTest(unittest.TestCase):
+    """The files --install writes for Windhawk 1.7.3 (research R4 revision)."""
+
+    def _settings(self, text: str) -> dict[str, str]:
+        with FixtureCopy() as root:
+            (root / "src" / "mod" / "settings.yaml").write_text(text, encoding="utf-8")
+            return build.initial_settings(root)
+
+    def test_initial_settings_flattened_like_windhawk(self) -> None:
+        settings = self._settings(
+            '- overrides: [""]\n'
+            "  $name: Overrides\n"
+            "  $description: >-\n"
+            "    - not a setting, part of a folded text\n"
+            "- diagnosticMode: false\n"
+            "- count: 3\n"
+            "- list: [\"a\", 2, true]\n"
+            "- speed: normal\n"
+            "- quoted: 'it''s'\n")
+        self.assertEqual(settings, {
+            "overrides[0]": "", "diagnosticMode": "0", "count": "3", "list[0]": "a",
+            "list[1]": "2", "list[2]": "1", "speed": "normal", "quoted": "it's"})
+
+    def test_nested_setting_fails(self) -> None:
+        with self.assertRaisesRegex(build.BuildError, r"settings\.yaml:1: unsupported"):
+            self._settings("- group:\n  - inner: 1\n")
+
+    def test_repository_settings(self) -> None:
+        self.assertEqual(build.initial_settings(REPO)["diagnosticMode"], "0")
+
+    def test_ini_round_trip(self) -> None:
+        sections = {"Mod": {"LibraryFileName": "local@wholeui_0.1.0_123456.dll",
+                            "Include": "explorer.exe"},
+                    "Settings": {"overrides[0]": "process=explorer.exe; level=visual",
+                                 "padded": " x ", "quoted": '"q"', "empty": ""}}
+        text = build.format_ini(sections)
+        self.assertTrue(text.startswith("[Mod]\r\nLibraryFileName=local@wholeui_0.1.0_123456"))
+        self.assertIn("\r\n\r\n[Settings]\r\n", text)
+        self.assertIn('padded=" x "\r\n', text)
+        self.assertEqual(build.parse_ini("﻿" + text), sections)
+
+    def test_ini_reader_rules(self) -> None:
+        parsed = build.parse_ini("; comment\r\n[S]\r\na=1\r\na=2\r\nb\r\n c = 3 \r\n")
+        self.assertEqual(parsed, {"S": {"a": "1", "b": "", "c": "3"}})
+
+    def test_ini_file_is_utf16_with_bom(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mod.ini"
+            build.write_ini(path, {"Settings": {"name": "Exceções"}})
+            self.assertTrue(path.read_bytes().startswith(b"\xff\xfe[\x00S\x00"))
+            self.assertEqual(build.parse_ini(build.read_ini_text(path)),
+                             {"Settings": {"name": "Exceções"}})
+
+    def test_merge_keeps_existing_and_adds_new(self) -> None:
+        existing = {"overrides[0]": "a", "overrides[1]": "b", "diagnosticMode": "1"}
+        initial = {"overrides[0]": "", "diagnosticMode": "0", "animationSpeed": "normal"}
+        self.assertEqual(build.merge_settings(existing, initial), {
+            "overrides[0]": "a", "overrides[1]": "b", "diagnosticMode": "1",
+            "animationSpeed": "normal"})
+
+    def test_compile_command_takes_install_id_and_output(self) -> None:
+        config = build.load_config()
+        toolchain = build.Toolchain("test", Path("clang++.exe"), None)
+        command = build.compile_command(config, toolchain, {"id": "wholeui", "version": "1.0"},
+                                        "local@wholeui", Path("build") / "x.dll")
+        self.assertIn('-DWH_MOD_ID=L"local@wholeui"', command)
+        self.assertEqual(command[command.index("-o") + 1], "build/x.dll")
+        self.assertFalse(any("{" in flag for flag in command))
+
+
 class RealSourcesTest(unittest.TestCase):
     """The repository's own sources build (catches a broken include in src/)."""
 

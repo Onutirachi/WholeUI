@@ -19,6 +19,7 @@ Usage:
     python tools/build.py --check      also build twice and compare the bytes (FR-003)
     python tools/build.py --compile    also compile it with Windhawk's flags (FR-004)
     python tools/build.py --install    also install it into the local Windhawk (FR-006)
+    python tools/build.py --set name=value   change a setting of the installed mod
 
 The compiler is Windhawk's own (`$WINDHAWK_ROOT\\Compiler`, default from
 tools/toolchain.json) when present, else the pinned toolchain from
@@ -30,8 +31,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -420,14 +423,14 @@ def find_toolchain(config: dict) -> Toolchain:
         "(run python tools/setup_toolchain.py)")
 
 
-def compile_command(config: dict, toolchain: Toolchain, metadata: dict[str, str]) -> list[str]:
+def compile_command(config: dict, toolchain: Toolchain, metadata: dict[str, str],
+                    mod_id: str | None = None, output: Path = DLL) -> list[str]:
     values = {
-        "{mod_id}": metadata["id"],
+        "{mod_id}": mod_id or metadata["id"],
         "{mod_version}": metadata["version"],
-        "{windhawk_version_hex}": config["windhawk"]["version_hex"],
         "{windhawk_lib}": config["windhawk"]["sdk_lib"],
         "{source}": OUTPUT.as_posix(),
-        "{output}": DLL.as_posix(),
+        "{output}": output.as_posix(),
     }
     command = [str(toolchain.clang)]
     for flag in config["compile_flags"]:
@@ -442,11 +445,12 @@ def compile_command(config: dict, toolchain: Toolchain, metadata: dict[str, str]
     return command
 
 
-def compile_mod() -> None:
+def compile_mod(toolchain: Toolchain | None = None, mod_id: str | None = None,
+                output: Path = DLL) -> None:
     config = load_config()
-    toolchain = find_toolchain(config)
+    toolchain = toolchain or find_toolchain(config)
     print(f"compiling with {toolchain.description}", flush=True)
-    command = compile_command(config, toolchain, read_metadata(REPO))
+    command = compile_command(config, toolchain, read_metadata(REPO), mod_id, output)
     start = time.perf_counter()
     result = subprocess.run(command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             encoding="utf-8", errors="replace")
@@ -455,16 +459,231 @@ def compile_mod() -> None:
         print(remap_diagnostics(result.stdout, text), end="")
     if result.returncode != 0:
         raise BuildError(f"compile failed (exit code {result.returncode})")
-    print(f"compiled {DLL.as_posix()} in {time.perf_counter() - start:.1f} s")
+    print(f"compiled {output.as_posix()} in {time.perf_counter() - start:.1f} s")
+
+
+# Windhawk 1.7.3 has no command-line installer. Its UI installs a local mod by writing files
+# under its AppData folder, which the running engine watches (research R4 revision). The
+# functions below write the same files.
+
+
+def metadata_values(repo: Path, key: str) -> list[str]:
+    """Every value of a `// @key` line that may repeat (include, exclude, architecture)."""
+    values = []
+    for line in _header_lines(repo):
+        match = METADATA_RE.match(line)
+        if match and match.group(1) == key:
+            values.append(match.group(2))
+    return values
+
+
+SETTING_RE = re.compile(r"^- ([A-Za-z_][A-Za-z0-9_]*):(?:\s+(.*?))?\s*$")
+
+
+def _setting_scalar(value: object, where: str) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, str)):
+        return str(value)
+    raise BuildError(f"{where}: unsupported value for --install")
+
+
+def initial_settings(repo: Path) -> dict[str, str]:
+    """The defaults of src/mod/settings.yaml, flattened the way Windhawk's UI gives them to
+    the engine. Supports only top-level scalars and flow lists, which is all the file uses."""
+    path = repo / "src" / "mod" / "settings.yaml"
+    settings: dict[str, str] = {}
+    for number, line in enumerate(read_lines(repo, path), 1):
+        if not line.startswith("- "):
+            continue
+        where = f"{relative(repo, path)}:{number}"
+        match = SETTING_RE.match(line)
+        if not match or not match.group(2):
+            raise BuildError(f"{where}: unsupported setting form for --install")
+        name, raw = match.group(1), match.group(2)
+        if raw in ("true", "false"):
+            settings[name] = "1" if raw == "true" else "0"
+        elif re.fullmatch(r"-?\d+", raw):
+            settings[name] = raw
+        elif raw.startswith(("[", '"')):
+            try:
+                value = json.loads(raw)
+            except json.JSONDecodeError:
+                raise BuildError(f"{where}: unsupported value for --install") from None
+            if isinstance(value, list):
+                for index, item in enumerate(value):
+                    settings[f"{name}[{index}]"] = _setting_scalar(item, where)
+            else:
+                settings[name] = _setting_scalar(value, where)
+        elif len(raw) >= 2 and raw[0] == raw[-1] == "'":
+            settings[name] = raw[1:-1].replace("''", "'")
+        else:
+            settings[name] = raw
+    return settings
+
+
+def _ini_unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value
+
+
+def _ini_quote(value: str) -> str:
+    value = re.sub(r"\r\n|\r|\n", " ", value)
+    quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'"
+    return f'"{value}"' if quoted or value != value.strip() else value
+
+
+def parse_ini(text: str) -> dict[str, dict[str, str]]:
+    """Windhawk's ini reader: sections, `key=value`, `;` comments, the first key wins."""
+    sections: dict[str, dict[str, str]] = {}
+    current: dict[str, str] | None = None
+    for line in re.split(r"[\r\n]+", text.removeprefix("﻿")):
+        if not line or re.match(r"^\s*(;|$)", line):
+            continue
+        section = re.match(r"^\s*\[([^\]]*)\]\s*$", line)
+        if section:
+            current = sections.setdefault(_ini_unquote(section.group(1)), {})
+            continue
+        pair = re.match(r"^([^=]+)(=(.*))?$", line)
+        if pair and current is not None:
+            current.setdefault(_ini_unquote(pair.group(1)),
+                               _ini_unquote(pair.group(3)) if pair.group(2) else "")
+    return sections
+
+
+def format_ini(sections: dict[str, dict[str, str]]) -> str:
+    """Windhawk's ini writer: CRLF, a blank line between sections, empty sections left out."""
+    blocks = []
+    for name, values in sections.items():
+        if values:
+            lines = [f"[{_ini_quote(name)}]"]
+            lines += [f"{_ini_quote(key)}={_ini_quote(value)}" for key, value in values.items()]
+            blocks.append("\r\n".join(lines) + "\r\n")
+    return "\r\n".join(blocks)
+
+
+def read_ini_text(path: Path) -> str:
+    data = path.read_bytes()
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le")
+    return data.decode("utf-8-sig")
+
+
+def write_ini(path: Path, sections: dict[str, dict[str, str]]) -> None:
+    """UTF-16 LE with a BOM, as Windhawk writes it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(("﻿" + format_ini(sections)).encode("utf-16-le"))
+
+
+def merge_settings(existing: dict[str, str], initial: dict[str, str]) -> dict[str, str]:
+    """Keeps every existing value and adds the defaults of settings that are new; a list
+    counts as present when any of its items is (the rule of Windhawk's UI)."""
+    def base(key: str) -> str:
+        return re.sub(r"\[\d+\].*$", "[0]", key)
+    present = {base(key) for key in existing}
+    merged = dict(existing)
+    for key, value in initial.items():
+        if base(key) not in present:
+            merged[key] = value
+    return merged
+
+
+def settings_change_time() -> str:
+    return str(int(time.time()) & 0x7FFFFFFF)
+
+
+@dataclass
+class WindhawkStorage:
+    mods: Path      # AppData\Engine\Mods: <mod id>.ini, and the DLLs in 64\
+    sources: Path   # AppData\ModsSource: <mod id>.wh.cpp
+
+
+def windhawk_storage(root: Path) -> WindhawkStorage:
+    ini_path = root / "windhawk.ini"
+    if not ini_path.is_file():
+        raise BuildError(f"{ini_path} not found (set WINDHAWK_ROOT)")
+    storage = parse_ini(read_ini_text(ini_path)).get("Storage", {})
+    if storage.get("Portable") != "1":
+        raise BuildError(f"{root}: --install supports only a portable Windhawk "
+                         "(an installed one keeps mods in the registry)")
+    app_data = root / storage.get("AppDataPath", "AppData")
+    return WindhawkStorage(app_data / "Engine" / "Mods", app_data / "ModsSource")
+
+
+def local_mod_id() -> str:
+    return "local@" + read_metadata(REPO)["id"]
 
 
 def install_mod() -> None:
-    cli = windhawk_root(load_config()) / "windhawk-cli.exe"
-    if not cli.is_file():
-        raise BuildError(f"{cli} not found (set WINDHAWK_ROOT)")
-    result = subprocess.run([str(cli), "mod", "install", "--file", str(REPO / OUTPUT)])
-    if result.returncode != 0:
-        raise BuildError(f"windhawk-cli failed (exit code {result.returncode})")
+    config = load_config()
+    root = windhawk_root(config)
+    storage = windhawk_storage(root)
+    toolchain = find_toolchain(config)
+    if toolchain.sdk_include:
+        raise BuildError(f"no Windhawk compiler in {root}: install the developer tools "
+                         "from the Windhawk UI")
+    if metadata_values(REPO, "architecture") != ["x86-64"]:
+        raise BuildError("src/mod/header.txt: --install supports only @architecture x86-64")
+    metadata = read_metadata(REPO)
+    mod_id = local_mod_id()
+    staged = Path("build") / "wholeui-install.dll"
+    compile_mod(toolchain, mod_id, staged)
+
+    folder = storage.mods / "64"
+    folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        name = f"{mod_id}_{metadata['version']}_{random.randint(100000, 999999)}.dll"
+        if not (folder / name).exists():
+            break
+    shutil.copyfile(REPO / staged, folder / name)
+
+    ini_path = storage.mods / f"{mod_id}.ini"
+    sections = parse_ini(read_ini_text(ini_path)) if ini_path.is_file() else {}
+    mod = sections.get("Mod", {})
+    mod.update({
+        "LibraryFileName": name,
+        "Disabled": "0",
+        "LoggingEnabled": mod.get("LoggingEnabled", "0"),
+        "DebugLoggingEnabled": mod.get("DebugLoggingEnabled", "0"),
+        "Include": "|".join(metadata_values(REPO, "include")),
+        "Exclude": "|".join(metadata_values(REPO, "exclude")),
+        "Architecture": "|".join(metadata_values(REPO, "architecture")),
+        "Version": metadata["version"],
+        "SettingsChangeTime": settings_change_time(),
+    })
+    settings = merge_settings(sections.get("Settings", {}), initial_settings(REPO))
+    storage.sources.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO / OUTPUT, storage.sources / f"{mod_id}.wh.cpp")
+    # Written last: the engine loads the new DLL as soon as the ini changes.
+    write_ini(ini_path, {**sections, "Mod": mod, "Settings": settings})
+
+    # A DLL still loaded in a process cannot be deleted; the next install tries again.
+    for old in folder.glob(f"{mod_id}_*.dll"):
+        if old.name != name:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    print(f"installed {mod_id} as {folder / name}")
+
+
+def set_setting(assignment: str) -> None:
+    name, separator, value = assignment.partition("=")
+    name = name.strip()
+    if not separator or not name:
+        raise BuildError(f"--set expects name=value, got {assignment!r}")
+    storage = windhawk_storage(windhawk_root(load_config()))
+    mod_id = local_mod_id()
+    ini_path = storage.mods / f"{mod_id}.ini"
+    if not ini_path.is_file():
+        raise BuildError(f"{ini_path} not found: run --install first")
+    sections = parse_ini(read_ini_text(ini_path))
+    sections.setdefault("Settings", {})[name] = value
+    sections.setdefault("Mod", {})["SettingsChangeTime"] = settings_change_time()
+    write_ini(ini_path, sections)
+    print(f"set {name}={value} for {mod_id}")
 
 
 def main() -> None:
@@ -472,6 +691,8 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="build twice and compare bytes")
     parser.add_argument("--compile", action="store_true", help="compile with Windhawk's flags")
     parser.add_argument("--install", action="store_true", help="install into local Windhawk")
+    parser.add_argument("--set", metavar="NAME=VALUE", action="append", default=[],
+                        help="change a setting of the installed mod (repeatable)")
     args = parser.parse_args()
     try:
         start = time.perf_counter()
@@ -484,6 +705,8 @@ def main() -> None:
             compile_mod()
         if args.install:
             install_mod()
+        for assignment in args.set:
+            set_setting(assignment)
     except BuildError as error:
         sys.stdout.flush()
         print(f"build: {error}", file=sys.stderr)

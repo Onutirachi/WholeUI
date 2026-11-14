@@ -10,6 +10,9 @@ No other mod's code was read for this research. Facts about Windhawk come from t
 maintainer's local installation (`D:\Programas\Windhawk`, version 2.0.0-alpha.6), its
 command-line help, its editor workspace and the public Windhawk wiki.
 
+**Revised 2026-11-14**: WholeUI targets the stable Windhawk release (1.7.3) instead of
+2.0.0-alpha.6. See "Revision: stable Windhawk 1.7.3" at the end of R1 and R4.
+
 ## R1. Windhawk version, compiler and flags (FR-004)
 
 **Findings**
@@ -106,6 +109,40 @@ probe mod was compiled with `windhawk-cli mod install --file --disabled`, then r
 - Compile through `windhawk-cli` in CI: rejected, the CLI cannot install the compiler, so
   CI would still need the toolchain itself.
 
+**Revision: stable Windhawk 1.7.3 (2026-11-14)**
+
+Decision: WholeUI targets the **stable** Windhawk release, now **1.7.3**, instead of
+2.0.0-alpha.6. Most users run the stable channel, and a mod that needs an alpha excludes
+them. The maintainer's host may be downgraded. The mod source keeps compiling on 2.0, which
+compiles it with its own flags. Checked against a portable 1.7.3 in the test VM:
+
+- Compiler: the same package as 2.0. `clang-20.exe` is byte-identical to llvm-mingw
+  20250417, and the changes Windhawk makes are the same ones listed under "Setup findings"
+  (`libc++.whl` / `libunwind.whl` imports, no `IReference<boolean>` block in
+  `windows.foundation.h`, C++/WinRT and WIL added). The pinned archive and the workaround in
+  `src/tokens/system.cpp` stay.
+- `Engine\1.7.3\64\windhawk.lib` has the same 24 exports as the 2.0 one; only the bytes
+  differ.
+- Headers: 1.7.3 ships three (`windhawk_api.h`, `windhawk_api_internal.h`,
+  `windhawk_utils.h`, in `Compiler\include\`). It has no `windhawk_tool_mod.h`, and its
+  `windhawk_utils.h` lacks `RemoveAllWindowSubclasses` and the `SubclassOp` protocol, both
+  marked "since Windhawk v2.0". WholeUI uses none of them; it calls only `Wh_SetFunctionHook`,
+  the `Wh_Get*Setting` functions, `Wh_Log` and the `Wh_Mod*` callbacks, all from v1.0 to v1.5.
+- Flags: 1.7.3 compiles mods in its editor extension
+  (`UI\resources\app\extensions\windhawk\dist\extension.js`, `compileModInternal`) with
+  `-std=c++23 -O2 -shared -DUNICODE -D_UNICODE`, the Windows version defines,
+  `-D__USE_MINGW_ANSI_STDIO=0 -DWH_MOD -DWH_MOD_ID -DWH_MOD_VERSION`, `windhawk.lib`,
+  `-x c++ - -include windhawk_api.h -target x86_64-w64-mingw32 -Wl,--export-all-symbols`, then
+  the mod's options. Compared with 2.0 it lacks `-ffp-exception-behavior=maytrap`,
+  `-mguard=cf-nochecks`, `-s`, `-Wno-unneeded-internal-declaration`,
+  `-Wno-deprecated-declarations` and `-DWH_WINDHAWK_VERSION`. `tools/toolchain.json` now
+  mirrors 1.7.3, and `version_hex` is gone. The generated mod compiled with exactly these
+  flags without warnings or errors.
+- `tools/windhawk-sdk/` now holds the three 1.7.3 headers and its `windhawk.lib`.
+- Rule (AGENTS.md): WholeUI uses only Windhawk APIs present in the pinned stable release; an
+  API marked "since" a later version is off limits.
+- 1.7.3 has **no `windhawk-cli.exe`**, so `--install` changes (R4 revision).
+
 ## R2. Target architecture
 
 **Decision**: `@architecture x86-64` and `@include explorer.exe`. The mod is compiled and
@@ -139,6 +176,9 @@ found of a localized readme block.
 - **Verified** (T050 run 2, step 10, Windhawk 2.0.0-alpha.6): with Windhawk in Português
   (Brasil), name, description and every setting's title and description show in Portuguese;
   the readme shows its Portuguese section. `$name:pt-BR` and `$description:pt-BR` are honored.
+- **Verify** on Windhawk 1.7.3 (R1 revision): its editor extension reads every `$key:language`
+  variant generically and picks the best language match, so the same result is expected. The
+  first `--install` on 1.7.3 checks it in the UI.
 
 **Alternatives**: separate pt-BR mod: rejected (one mod, id `wholeui`).
 
@@ -173,6 +213,41 @@ path, never hard-coded in the source tree.
   `@compilerOptions`.
 - `windhawk-cli mod install --file` installs the mod as **`local@wholeui`** (local installs
   get the `local@` prefix).
+
+**Revision: install without `windhawk-cli` (2026-11-14)**
+
+Windhawk 1.7.3 has no command-line installer: its UI installs a local mod itself. A portable
+1.7.3 keeps everything in files under its `AppData` folder (`windhawk.ini`, `[Storage]`
+`Portable=1` and `AppDataPath`):
+
+- the DLL in `Engine\Mods\64\<mod id>_<version>_<six random digits>.dll`;
+- `Engine\Mods\<mod id>.ini`, UTF-16 LE with a BOM: `[Mod]` with `LibraryFileName`,
+  `Disabled`, `Include` and `Exclude` and `Architecture` (values joined by `|`), `Version`
+  and `SettingsChangeTime` (Unix seconds); `[Settings]` with the settings flattened the way
+  the UI does it (`true`/`false` → `1`/`0`, lists as `name[0]`, `name[1]`…);
+- the source in `ModsSource\<mod id>.wh.cpp`.
+
+The running engine watches these files. In the test VM, writing the `.ini` loaded the mod
+into `explorer.exe` within 4 seconds, and changing a `[Settings]` value together with
+`SettingsChangeTime` reached the mod (diagnostic mode turned on).
+
+Decision:
+
+- `--install` compiles the mod with Windhawk's own compiler and the `toolchain.json` flags as
+  `local@wholeui`, copies the DLL, writes the `.ini` and the source, and deletes older
+  `local@wholeui_*.dll` files that are no longer loaded. Settings already in the `.ini` are
+  kept. Defaults are added only for settings that are new, the way the UI merges them. The
+  defaults come from `src/mod/settings.yaml`. The reader supports only what that file uses
+  (top-level scalars and flow lists) and fails on anything else.
+- `--set name=value` changes one setting the same way (`[Settings]` plus a new
+  `SettingsChangeTime`). It replaces `windhawk-cli mod settings set` for live checks and
+  spikes.
+- Only portable Windhawk is supported, which is what the maintainer and the test VM use. A
+  non-portable install keeps the same fields in the registry
+  (`HKLM\SOFTWARE\Windhawk\Engine\Mods`, administrator rights). `--install` refuses that case
+  with a clear message until it is needed.
+- Alternative considered: install through the Windhawk UI editor. Rejected because it is a
+  manual step and has no way to change settings from a script.
 - `tools/test.py` derives the test flags from `compile_flags` (dropping the DLL-only ones and
   every `-DWH_*`) and links statically, so the test executable needs no runtime DLLs.
 - `tests/tools/test_build.py` loads `tools/build.py` by path: `import build` can resolve to

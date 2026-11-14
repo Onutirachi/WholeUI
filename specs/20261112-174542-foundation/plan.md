@@ -37,7 +37,7 @@ acceptance per [quickstart.md](quickstart.md).
 
 **Target Platform**: Windows 11 x64; mod loaded into `explorer.exe` only
 (`@include explorer.exe`, `@architecture x86-64`). Maintainer build: 26300 (26H2).
-Windhawk 2.0.0-alpha.6.
+Windhawk 1.7.3, the stable release (2.0.0-alpha.6 until 2026-11-14; research R1 revision).
 
 **Project Type**: single Windhawk mod (one generated `.wh.cpp`) with build tooling.
 
@@ -140,7 +140,7 @@ tests/
     └── fixtures/             # amalgamation/ and compat/ inputs
 
 tools/
-├── build.py                  # generate, --check, --compile (maps errors to src/), --install
+├── build.py                  # generate, --check, --compile (maps errors to src/), --install, --set
 ├── test.py                   # build and run C++ tests, run Python tests
 ├── setup_toolchain.py        # fetch pinned llvm-mingw (+ windhawk_api.h) into build/toolchain
 ├── toolchain.json            # pinned compiler version, URL, SHA-256, flags

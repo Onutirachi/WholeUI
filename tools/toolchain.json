@@ -1,8 +1,8 @@
 {
   "notes": [
-    "Pinned toolchain and Windhawk compile flags (research R1). Read by tools/setup_toolchain.py, tools/build.py, tools/test.py and CI.",
-    "Windhawk's compiler is llvm-mingw 20250417 (LLVM 20.1.3), msvcrt variant, i686 host; its binaries are byte-identical to this archive.",
-    "compile_flags mirrors build_compile_args in windhawk-core (src/windhawk-core/core/src/services/compiler/flags.rs), except that the source is a file instead of stdin.",
+    "Pinned toolchain and Windhawk compile flags (research R1 and its 1.7.3 revision). Read by tools/setup_toolchain.py, tools/build.py, tools/test.py and CI.",
+    "Windhawk's compiler is llvm-mingw 20250417 (LLVM 20.1.3), msvcrt variant, i686 host; its binaries are byte-identical to this archive (checked for Windhawk 1.7.3 and 2.0.0-alpha.6).",
+    "compile_flags mirrors compileModInternal in Windhawk 1.7.3's editor extension (UI/resources/app/extensions/windhawk/dist/extension.js), except that the source is a file instead of stdin.",
     "warning_flags are WholeUI's own check (Windhawk's editor set); Windhawk itself compiles mods without them."
   ],
   "llvm_mingw": {
@@ -16,8 +16,7 @@
     "skip_prefixes": ["aarch64-w64-mingw32/", "armv7-w64-mingw32/", "i686-w64-mingw32/"]
   },
   "windhawk": {
-    "version": "2.0.0-alpha.6",
-    "version_hex": "0x02000000",
+    "version": "1.7.3",
     "sdk_include": "tools/windhawk-sdk/include",
     "sdk_lib": "tools/windhawk-sdk/64/windhawk.lib",
     "default_root": "D:\\Programas\\Windhawk"
@@ -26,14 +25,9 @@
   "compile_flags": [
     "-std=c++23",
     "-O2",
-    "-ffp-exception-behavior=maytrap",
-    "-mguard=cf-nochecks",
     "-shared",
-    "-s",
     "-DUNICODE",
     "-D_UNICODE",
-    "-Wno-unneeded-internal-declaration",
-    "-Wno-deprecated-declarations",
     "-DWINVER=0x0A00",
     "-D_WIN32_WINNT=0x0A00",
     "-D_WIN32_IE=0x0A00",
@@ -42,7 +36,6 @@
     "-DWH_MOD",
     "-DWH_MOD_ID=L\"{mod_id}\"",
     "-DWH_MOD_VERSION=L\"{mod_version}\"",
-    "-DWH_WINDHAWK_VERSION={windhawk_version_hex}",
     "{windhawk_lib}",
     "-x",
     "c++",

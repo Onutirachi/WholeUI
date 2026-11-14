@@ -34,9 +34,7 @@ typedef struct tagWH_HOOK_SYMBOLS_OPTIONS {
     size_t optionsSize;
     // Same as for `WH_FIND_SYMBOL_OPTIONS`.
     PCWSTR symbolServer;
-    // Set to `TRUE` to lookup decorated symbol names. This makes the lookup
-    // faster since undecorated symbols are not retrieved. Can be especially
-    // useful for very large modules such as Chrome or Firefox.
+    // Same as for `WH_FIND_SYMBOL_OPTIONS`.
     BOOL noUndecoratedSymbols;
     // The online cache URL that will be used before downloading the symbols.
     // Set to `NULL` to use the default online cache URL. Set to an empty string
@@ -72,7 +70,6 @@ typedef struct tagWH_URL_CONTENT {
 
 // Placeholder values for the editor, will be defined when the mod is compiled.
 #ifdef WH_EDITING
-// Since Windhawk v1.2.
 #define WH_MOD_ID L"mod-id-placeholder"
 #define WH_MOD_VERSION L"1.0"
 #endif

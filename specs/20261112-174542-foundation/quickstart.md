@@ -5,8 +5,9 @@ How to build, test and validate this spec. Live-system steps follow the spec's
 
 ## Prerequisites
 
-- Windows 11 x64 with Windhawk (maintainer: 2.0.0-alpha.6, portable at
-  `D:\Programas\Windhawk`). Set `WINDHAWK_ROOT` if it lives elsewhere.
+- Windows 11 x64 with portable Windhawk 1.7.3, the stable release (maintainer: at
+  `D:\Programas\Windhawk`), with its developer tools installed from the UI. Set
+  `WINDHAWK_ROOT` if it lives elsewhere.
 - Python 3.12 or later.
 - The llvm-mingw toolchain pinned in `tools/toolchain.json`, for unit tests and the local
   compile check (`tools/setup_toolchain.py` downloads it into `build/toolchain/`).
@@ -20,6 +21,7 @@ python tools/build.py --check         # build twice, compare bytes (FR-003)
 python tools/build.py --compile       # compile with Windhawk's flags (same as CI)
 python tools/test.py                  # unit tests (C++) and build-script tests (Python)
 python tools/build.py --install       # install into the local Windhawk (FR-006)
+python tools/build.py --set diagnosticMode=1   # change one setting of the installed mod
 ```
 
 Expected: one file with `@id wholeui` and a "generated, do not edit" header; `--check` says
